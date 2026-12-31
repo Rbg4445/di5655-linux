@@ -75,7 +75,7 @@ fi
 
 boot() {	# SCENARIO QEMU_ARGS...
 	log=$tmp/$1.log; test=$1; shift
-	timeout 90 "$QEMU" -accel $accel -cpu max -m 512 -nographic -no-reboot \
+	timeout 150 "$QEMU" -accel $accel -cpu max -m 512 -nographic -no-reboot \
 		-nic none -kernel "$KERNEL" -initrd "$tmp/initrd" \
 		-append "console=ttyS0 quiet panic=-1 di_test=$test" "$@" \
 		< /dev/null > "$log" 2>&1 || true

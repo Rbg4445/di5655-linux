@@ -1,5 +1,13 @@
 # DI5655 (ESS ES2898) sürücü iskeleti
 
+[![test](https://github.com/Rbg4445/di5655-linux/actions/workflows/test.yml/badge.svg)](https://github.com/Rbg4445/di5655-linux/actions/workflows/test.yml)
+[![sürüm](https://img.shields.io/github/v/release/Rbg4445/di5655-linux?label=s%C3%BCr%C3%BCm)](https://github.com/Rbg4445/di5655-linux/releases)
+[![lisans](https://img.shields.io/badge/lisans-GPL--2.0--or--later-blue)](LICENSE)
+
+Creative Modem Blaster PCI DI5655 için Linux sürücüsü ve gerçek kart olmadan
+denemek için QEMU sanal kartı ile telefon santrali. **Gerçek kartla henüz
+çalışmaz.**
+
     driver/        Linux modülü (6.6+) ve ortak register tanımları
     qemu-device/   QEMU 11.2 sanal PCI kartı
     scripts/       QEMU derleme, uçtan uca test, telefon santrali
@@ -9,6 +17,34 @@
 `/dev/ttyDI5655` AT komutlarını anlayan bir modem gibi davranır, ancak hat
 sanaldır: ses modülasyonu (DSP data pump) yoktur.
 Gerçek kartta `probe()` donanıma dokunmadan `-ENODEV` döner.
+
+## İstatistikler (v0.1.0)
+
+| Ubuntu 24.04 çekirdeği | Senaryo | PPP ping (ort.) | Ping kaybı |
+|---|---|---|---|
+| 6.8.0-163 (GA) | 7 / 7 geçti | 7,3 - 7,6 ms | %0 |
+| 7.0.0-56 (HWE) | 7 / 7 geçti | 7,4 ms | %0 |
+
+| Ölçüm | Değer |
+|---|---|
+| Loopback'te bozulmadan taşınan veri | 64 KB |
+| PPP üstünden bozulmadan taşınan veri | arama başına her yönde 300 KB, 2 arama |
+| Üst üste modül yükleme / kaldırma | 20 |
+| Sürücü | 1.184 satır C, bellekte yaklaşık 21 KB |
+| QEMU sanal kartı | 537 satır C |
+
+Ölçümler [GitHub Actions kaydından](https://github.com/Rbg4445/di5655-linux/actions/runs/53046115533)
+alındı; ping dört paketin ortalamasıdır. Sanal hat ses modülasyonu yapmadığı
+için bu değerler gerçek bir modemin hızını göstermez.
+
+## Güvenlik
+
+- Kod güvenlik denetiminden geçmedi; test makinesinde kullanın.
+- Aşağıdaki `pppd` örneği `noauth` kullanır: arayan herkes bağlanır. Simülasyon
+  dışında CHAP parolası kullanın.
+- `exchange.py` kimlik doğrulamaz; soketlerini paylaşılan bir makinede `/tmp`
+  altına koymayın.
+- Modül imzasızdır; Secure Boot açıksa imzalayın.
 
 ## AT komutları
 

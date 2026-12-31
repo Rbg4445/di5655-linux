@@ -542,4 +542,5 @@ module_init(di5655_init);
 module_exit(di5655_exit);
 
 MODULE_DESCRIPTION("Creative Modem Blaster DI5655 (ESS ES2898) skeleton driver");
+MODULE_VERSION("0.1.0");
 MODULE_LICENSE("GPL");
