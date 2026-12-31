@@ -91,7 +91,7 @@ static void at_go_online(struct di5655 *d)
 	d->at.state = AT_DATA;
 	d->at.plus = 0;
 	d->at.last_tx = jiffies;
-	di5655_set_int(d, 0, DI5655_INT_RX);
+	di5655_update_rx(d);
 }
 
 /* End the call, or the attempt, without reporting anything. */
@@ -479,7 +479,7 @@ static void at_timer_work(struct work_struct *work)
 			d->at.plus = 0;
 			d->at.state = AT_ONLINE_COMMAND;
 			/* hold received data until ATO */
-			di5655_set_int(d, DI5655_INT_RX, 0);
+			di5655_update_rx(d);
 			at_result(d, R_OK);
 		}
 	}

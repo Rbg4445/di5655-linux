@@ -16,26 +16,40 @@ denemek için QEMU sanal kartı ile telefon santrali. **Gerçek kartla henüz
 
 `/dev/ttyDI5655` AT komutlarını anlayan bir modem gibi davranır, ancak hat
 sanaldır: ses modülasyonu (DSP data pump) yoktur.
-Gerçek kartta `probe()` donanıma dokunmadan `-ENODEV` döner.
+Gerçek kartta `probe()` kartı kullanmadan bırakır; denemek için aşağıdaki
+"Gerçek kart" bölümüne bakın.
 
-## İstatistikler (v0.1.0)
-
-| Ubuntu 24.04 çekirdeği | Senaryo | PPP ping (ort.) | Ping kaybı |
-|---|---|---|---|
-| 6.8.0-163 (GA) | 7 / 7 geçti | 7,3 - 7,6 ms | %0 |
-| 7.0.0-56 (HWE) | 7 / 7 geçti | 7,4 ms | %0 |
+## İstatistikler
 
 | Ölçüm | Değer |
 |---|---|
-| Loopback'te bozulmadan taşınan veri | 64 KB |
+| Test senaryosu | 8, her biri Ubuntu 24.04'ün iki çekirdeğinde (GA ve HWE) |
+| Geç kalan okuyucuya bozulmadan taşınan veri | 3 MB |
 | PPP üstünden bozulmadan taşınan veri | arama başına her yönde 300 KB, 2 arama |
 | Üst üste modül yükleme / kaldırma | 20 |
-| Sürücü | 1.184 satır C, bellekte yaklaşık 21 KB |
-| QEMU sanal kartı | 537 satır C |
+| Sürücü | 1308 satır C |
+| QEMU sanal kartı | 542 satır C |
 
-Ölçümler [GitHub Actions kaydından](https://github.com/Rbg4445/di5655-linux/actions/runs/53046115533)
-alındı; ping dört paketin ortalamasıdır. Sanal hat ses modülasyonu yapmadığı
-için bu değerler gerçek bir modemin hızını göstermez.
+Her sürümün test sonucu ve ping süreleri
+[sürüm sayfasında](https://github.com/Rbg4445/di5655-linux/releases) yazar. Sanal
+hat ses modülasyonu yapmadığı için bunlar gerçek bir modemin hızını göstermez.
+
+## Gerçek kart
+
+Sürücü gerçek kartla **arama yapamaz**. Eksik olanlar: karta yüklenen DSP
+yazılımı (telif altında, depoda yok), onunla konuşma biçimi ve V.90 ses
+modülasyonu. Şimdilik kartı yalnızca sınayabilir:
+
+    sudo modprobe -r di5655
+    sudo modprobe di5655 test_real=1    # "No such device" beklenen sonuçtur
+    sudo dmesg | grep di5655
+    lspci -nnvv -d 125d:2898
+
+`test_real=1` kartın DSP'sini resetler, geçici belleğine birkaç sözcük yazıp
+geri okur ve kartın kaynaklarını yazdırır. Gerçek bir kartta denenmedi; başka
+sürücü kartı kullanırken çalıştırmayın. Çıktıyı
+[issue](https://github.com/Rbg4445/di5655-linux/issues) olarak göndermek,
+[varsayımları](docs/hardware.md) doğrulamaya yarar.
 
 ## Güvenlik
 
@@ -70,8 +84,8 @@ indirip kurun (Ubuntu 24.04, çekirdek 6.6 veya üstü):
     sudo apt install linux-headers-$(uname -r) ./di5655-dkms_0.1.1_all.deb
 
 DKMS modülü çekirdeğe göre derler ve çekirdek güncellenince yeniden derler.
-Sürücü yalnızca QEMU sanal kartıyla çalıştığı için paket sanal makinenin
-**içine** kurulmalıdır. Kaldırmak için: `sudo apt remove di5655-dkms`
+Modem olarak yalnızca QEMU sanal kartıyla çalıştığı için paket sanal makinenin
+**içine** kurulmalıdır; gerçek kart ancak sınanabilir. Kaldırmak için: `sudo apt remove di5655-dkms`
 
 ## Kaynaktan derleme ve test
 

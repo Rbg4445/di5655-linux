@@ -46,8 +46,8 @@ Depends: dkms (>= 3.0)
 Recommends: linux-headers-generic
 Homepage: https://github.com/Rbg4445/di5655-linux
 Description: Creative Modem Blaster DI5655 driver (DKMS source)
- Skeleton driver for the ESS ES2898 based PCI modem. It works with the
- virtual card for QEMU only: a real card is recognised but not used yet.
+ Skeleton driver for the ESS ES2898 based PCI modem. It works as a modem with
+ the virtual card for QEMU only: a real card can be tested, but not used yet.
 EOF
 cat > "$pkg/DEBIAN/postinst" <<EOF
 #!/bin/sh

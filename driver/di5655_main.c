@@ -2,8 +2,9 @@
 /*
  * Skeleton driver for the Creative Modem Blaster PCI DI5655 (ESS ES2898).
  *
- * Works with the QEMU model in ../qemu-device. On a real card it stops in
- * probe(), because the DSP firmware and data pump are not implemented.
+ * Works with the QEMU model in ../qemu-device. A real card is not driven yet,
+ * because the DSP firmware and data pump are missing: probe() leaves it alone,
+ * or with test_real=1 resets it, tests its DSP memory and reports.
  *
  * Needs Linux 6.6 or later (tty_operations::write signature).
  */
@@ -23,6 +24,11 @@
 
 #define DRV_NAME "di5655"
 #define DI5655_WAKEUP_CHARS 256
+#define DI5655_RX_RETRY msecs_to_jiffies(10)
+
+static bool test_real;
+module_param(test_real, bool, 0444);
+MODULE_PARM_DESC(test_real, "Reset a real card, test its DSP memory and report");
 
 static struct tty_driver *di5655_tty_driver;
 
@@ -65,6 +71,45 @@ static int di5655_dsp_selftest(struct di5655 *d)
 	return 0;
 }
 
+/*
+ * Report on a real card. The IDMA names suggest an ADSP-218x style port, where
+ * address bit 14 selects data memory and program memory takes two accesses per
+ * word. That is a guess, so try both and print what comes back. DSP memory is
+ * volatile and no DSP code is running after the reset.
+ */
+static void di5655_test_real(struct di5655 *d)
+{
+	static const u16 pattern[] = { 0x55aa, 0xaa55, 0x2898, 0x5655 };
+	static const u16 base[] = { 0x0000, 0x4000 };
+	struct device *dev = &d->pdev->dev;
+	u16 val[ARRAY_SIZE(pattern)];
+	unsigned int b, i, good;
+
+	dev_info(dev, "test: revision %02x, class %06x, irq %d\n",
+		 d->pdev->revision, d->pdev->class, d->pdev->irq);
+	for (i = 0; i < PCI_STD_NUM_BARS; i++)
+		if (pci_resource_len(d->pdev, i))
+			dev_info(dev, "test: BAR%u %pR\n", i,
+				 &d->pdev->resource[i]);
+
+	di5655_dsp_reset(d);
+	for (b = 0; b < ARRAY_SIZE(base); b++) {
+		iowrite16(base[b], d->io + DI5655_IDMA_ADDR);
+		for (i = 0; i < ARRAY_SIZE(pattern); i++)
+			iowrite16(pattern[i], d->io + DI5655_IDMA_DATA);
+
+		iowrite16(base[b], d->io + DI5655_IDMA_ADDR);
+		for (i = 0, good = 0; i < ARRAY_SIZE(pattern); i++) {
+			val[i] = ioread16(d->io + DI5655_IDMA_DATA);
+			good += val[i] == pattern[i];
+		}
+		dev_info(dev, "test: DSP memory %04x: wrote %*phN, read %*phN, %u of %zu match\n",
+			 base[b], (int)sizeof(pattern), pattern,
+			 (int)sizeof(val), val, good, ARRAY_SIZE(pattern));
+	}
+	di5655_dsp_reset(d);
+}
+
 void di5655_set_int(struct di5655 *d, u32 clear, u32 set)
 {
 	lockdep_assert_held(&d->lock);
@@ -73,6 +118,17 @@ void di5655_set_int(struct di5655 *d, u32 clear, u32 set)
 		return;
 	d->int_enable = (d->int_enable & ~clear) | set;
 	iowrite32(d->int_enable, d->virt + DI5655_V_INT_ENABLE);
+}
+
+/*
+ * Take received bytes only while someone can store them. Otherwise they stay
+ * in the FIFO, which in turn holds back the other end of the line.
+ */
+void di5655_update_rx(struct di5655 *d)
+{
+	bool on = d->at.state == AT_DATA && !d->throttled && !d->rx_stalled;
+
+	di5655_set_int(d, on ? 0 : DI5655_INT_RX, on ? DI5655_INT_RX : 0);
 }
 
 void di5655_set_hook(struct di5655 *d, bool off_hook)
@@ -103,14 +159,35 @@ void di5655_dial_digit(struct di5655 *d, char digit)
 
 static void di5655_rx(struct di5655 *d)
 {
-	unsigned int budget = DI5655_V_FIFO_SIZE;
+	unsigned int room;
+	u32 data;
 
-	while (budget-- &&
-	       (ioread32(d->virt + DI5655_V_STATUS) & DI5655_INT_RX))
-		tty_insert_flip_char(&d->port,
-				     ioread32(d->virt + DI5655_V_DATA),
-				     TTY_NORMAL);
+	room = tty_buffer_request_room(&d->port, DI5655_V_FIFO_SIZE);
+	if (!room) {
+		d->rx_stalled = true;
+		di5655_update_rx(d);
+		mod_delayed_work(system_wq, &d->rx_work, DI5655_RX_RETRY);
+		return;
+	}
+	while (room--) {
+		data = ioread32(d->virt + DI5655_V_DATA);
+		if (!(data & DI5655_DATA_VALID))
+			break;
+		tty_insert_flip_char(&d->port, data, TTY_NORMAL);
+	}
 	tty_flip_buffer_push(&d->port);
+}
+
+static void di5655_rx_work(struct work_struct *work)
+{
+	struct di5655 *d = container_of(to_delayed_work(work), struct di5655,
+					rx_work);
+
+	spin_lock_irq(&d->lock);
+	d->rx_stalled = false;
+	if (d->active)
+		di5655_update_rx(d);
+	spin_unlock_irq(&d->lock);
 }
 
 /* Called with the TX FIFO empty, so a full FIFO of bytes always fits. */
@@ -138,7 +215,9 @@ static irqreturn_t di5655_irq(int irq, void *data)
 
 	spin_lock_irqsave(&d->lock, flags);
 	pending = ioread32(d->virt + DI5655_V_STATUS) & d->int_enable;
-	if (pending & DI5655_INT_RX)
+	/* When the call ends, save what has arrived even if RX was held back. */
+	if ((pending & DI5655_INT_RX) ||
+	    ((pending & DI5655_INT_LINE) && d->at.state == AT_DATA))
 		di5655_rx(d);
 	if (pending & DI5655_INT_TX)
 		di5655_tx(d);
@@ -163,6 +242,8 @@ static int di5655_port_activate(struct tty_port *port, struct tty_struct *tty)
 
 	spin_lock_irq(&d->lock);
 	d->active = true;
+	d->throttled = false;
+	d->rx_stalled = false;
 	if (!d->dead) {
 		di5655_set_int(d, 0, DI5655_INT_LINE);
 		di5655_at_line_event(d, di5655_get_line(d));		/* may be ringing already */
@@ -182,6 +263,7 @@ static void di5655_port_shutdown(struct tty_port *port)
 	d->at.ringing = false;
 	spin_unlock_irq(&d->lock);
 	di5655_at_cancel(d);
+	cancel_delayed_work_sync(&d->rx_work);
 	/* xmit_fifo is only used under d->lock while d->active is set. */
 	tty_port_free_xmit_buf(port);
 }
@@ -308,6 +390,27 @@ static unsigned int di5655_chars_in_buffer(struct tty_struct *tty)
 	return n;
 }
 
+static void di5655_set_throttle(struct tty_struct *tty, bool throttled)
+{
+	struct di5655 *d = tty->driver_data;
+
+	spin_lock_irq(&d->lock);
+	d->throttled = throttled;
+	if (d->active)
+		di5655_update_rx(d);
+	spin_unlock_irq(&d->lock);
+}
+
+static void di5655_throttle(struct tty_struct *tty)
+{
+	di5655_set_throttle(tty, true);
+}
+
+static void di5655_unthrottle(struct tty_struct *tty)
+{
+	di5655_set_throttle(tty, false);
+}
+
 static int di5655_tiocmget(struct tty_struct *tty)
 {
 	struct di5655 *d = tty->driver_data;
@@ -356,6 +459,8 @@ static const struct tty_operations di5655_tty_ops = {
 	.write		 = di5655_write,
 	.write_room	 = di5655_write_room,
 	.chars_in_buffer = di5655_chars_in_buffer,
+	.throttle	 = di5655_throttle,
+	.unthrottle	 = di5655_unthrottle,
 	.tiocmget	 = di5655_tiocmget,
 	.tiocmset	 = di5655_tiocmset,
 	.set_termios	 = di5655_set_termios,
@@ -390,20 +495,33 @@ static int di5655_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	d->pdev = pdev;
 	spin_lock_init(&d->lock);
 	di5655_at_init(d);
+	INIT_DELAYED_WORK(&d->rx_work, di5655_rx_work);
 	tty_port_init(&d->port);
 	d->port.ops = &di5655_port_ops;
 
-	/* No BAR1 mailbox means real hardware: leave it untouched. */
-	if (!(pci_resource_flags(pdev, DI5655_BAR_VIRT) & IORESOURCE_MEM)) {
-		ret = dev_err_probe(dev, -ENODEV,
-				    "real ES2898 found, data pump not implemented yet\n");
+	/* pci_iomap() handles both the I/O port BAR and the MMIO BAR. */
+	d->io = pci_iomap(pdev, DI5655_BAR_IO, DI5655_IO_SIZE);
+	if (!d->io) {
+		ret = -ENOMEM;
 		goto err_port;
 	}
 
-	/* pci_iomap() handles both the I/O port BAR and the MMIO BAR. */
-	d->io = pci_iomap(pdev, DI5655_BAR_IO, DI5655_IO_SIZE);
+	/* No BAR1 mailbox means real hardware. */
+	if (!(pci_resource_flags(pdev, DI5655_BAR_VIRT) & IORESOURCE_MEM)) {
+		if (!test_real)
+			dev_info(dev, "real ES2898 found, not supported yet (test_real=1 checks it)\n");
+		else if (pci_resource_flags(pdev, DI5655_BAR_IO) & IORESOURCE_IO &&
+			 pci_resource_len(pdev, DI5655_BAR_IO) >= 8)
+			di5655_test_real(d);
+		else
+			dev_info(dev, "test: BAR0 is not the expected I/O range: %pR\n",
+				 &pdev->resource[DI5655_BAR_IO]);
+		ret = -ENODEV;
+		goto err_unmap;
+	}
+
 	d->virt = pci_iomap(pdev, DI5655_BAR_VIRT, DI5655_VIRT_SIZE);
-	if (!d->io || !d->virt) {
+	if (!d->virt) {
 		ret = -ENOMEM;
 		goto err_unmap;
 	}
@@ -467,6 +585,7 @@ static void di5655_remove(struct pci_dev *pdev)
 
 	free_irq(pdev->irq, d);
 	di5655_at_cancel(d);
+	cancel_delayed_work_sync(&d->rx_work);
 	pci_iounmap(pdev, d->virt);
 	pci_iounmap(pdev, d->io);
 	pci_release_regions(pdev);

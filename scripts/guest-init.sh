@@ -33,6 +33,20 @@ card=${card%/device}
 echo "card: $(cat $card/vendor $card/device $card/subsystem_vendor $card/subsystem_device | tr '\n' ' ')"
 
 dmesg -c > /dev/null	# judge only what happens from here on
+if grep -q di_test=real /proc/cmdline; then	# a card without the mailbox
+	insmod /di5655.ko || fail insmod
+	[ -e $T ] && fail "$T exists for an unsupported card"
+	dmesg | grep -q "not supported yet" || fail "card not reported"
+	rmmod di5655
+	insmod /di5655.ko test_real=1 || fail insmod
+	[ -e $T ] && fail "$T exists for an unsupported card"
+	dmesg | grep "test: "
+	[ $(dmesg | grep -c "4 of 4 match") = 2 ] || fail "DSP memory test"
+	rmmod di5655
+	dmesg | grep -E 'BUG|WARNING|Oops|Call Trace|refcount' && fail "kernel complaint"
+	echo "ALL TESTS PASSED"
+	poweroff -f
+fi
 insmod /di5655.ko || fail insmod
 [ -c $T ] || fail "no $T"
 open_port
@@ -46,6 +60,21 @@ wait_for() {
 	n=$(($1 * 5)); shift
 	while ! "$@" > /dev/null 2>&1; do
 		n=$((n-1)); [ $n -gt 0 ] || return 1; sleep 0.2; done
+}
+
+killall_nc() { kill $(pidof nc sleep) 2>/dev/null; }
+full() { [ "$(wc -c < "$1")" -ge ${2:-300000} ]; }
+# Send /payload and receive the same size, both at once. nc may stop sending
+# once the other side is done, or never exit, depending on the variant. So wait
+# for the data, tell the other side, and only then end the connection.
+exchange_files() {	# NC_ARGS...
+	: > /tmp/received
+	t0=$(cut -d. -f1 /proc/uptime)
+	{ cat /payload; sleep 80; } | nc "$@" > /tmp/received 2>/dev/null &
+	wait_for 60 full /tmp/received || fail "received only $(wc -c < /tmp/received)"
+	cmp /payload /tmp/received || fail "received data differs"
+	t=$(($(cut -d. -f1 /proc/uptime) - t0))
+	echo "300 kB received intact, about $t s with 300 kB going out"
 }
 
 test=$(sed 's/.*di_test=\([a-z]*\).*/\1/' /proc/cmdline)
@@ -104,7 +133,6 @@ phone)
 	;;
 isp)
 	for m in /modules/*; do insmod $m || fail "insmod $m"; done
-	head -c 300000 /payload > /tmp/file
 	echo "== internet provider on 102"
 	at ATE0S0=1 OK
 	for call in 1 2; do
@@ -113,17 +141,20 @@ isp)
 		echo "call $call answered"
 		pppd_run ppp 10.0.0.1:10.0.0.2 & pid=$!
 		wait_for 20 grep -q "remote IP" /tmp/ppp || { cat /tmp/ppp; fail "ppp $call"; }
-		timeout 30 nc -l -p 5000 < /tmp/file > /tmp/upload
-		cmp /tmp/file /tmp/upload || fail "upload $call differs"
-		echo "upload $call identical"
+		# Leave the port to pppd: after a hangup the kernel keeps the PPP
+		# line discipline for as long as anybody else has it open.
+		exec 3>&-
+		exchange_files -l -p 5000
+		# the caller hangs up after reading this
+		echo done | nc -l -p 5001 > /dev/null &
 		wait $pid; echo "pppd ended: $?"
-		exec 3>&-; open_port
+		killall_nc
+		open_port
 		at ATE0S0=1 OK
 	done
 	;;
 friend)
 	for m in /modules/*; do insmod $m || fail "insmod $m"; done
-	head -c 300000 /payload > /tmp/file
 	exec 3>&-
 	sleep 2
 	for call in 1 2; do
@@ -133,9 +164,10 @@ friend)
 		grep "IP address" /tmp/ppp
 		ping -c 4 -W 5 10.0.0.1 | tail -2
 		ping -c 1 -W 5 10.0.0.1 > /dev/null || fail ping
-		timeout 30 nc 10.0.0.1 5000 < /tmp/file > /tmp/download
-		cmp /tmp/file /tmp/download || fail "download $call differs"
-		echo "300 kB each way identical"
+		exchange_files 10.0.0.1 5000
+		wait_for 60 sh -c "sleep 3 | nc 10.0.0.1 5001 | grep -q done" ||
+			fail "the provider did not get everything"
+		killall_nc
 		kill $pid; wait $pid; echo "pppd ended: $?"
 		sleep 3
 	done
@@ -164,6 +196,15 @@ friend)
 	wait $reader
 	cmp /tmp/in /tmp/out || fail "data differs"
 	echo "data identical"; grep di5655 /proc/interrupts
+
+	echo "== 3 MB to a reader that is 15 s late"	# more than the tty buffers
+	for i in 1 2 3 4 5 6 7 8 9 10; do cat /payload; done > /tmp/big
+	timeout 90 cat /tmp/big >&3 & writer=$!
+	(sleep 15; exec cat) <&3 > /tmp/out & reader=$!
+	wait_for 80 full /tmp/out 3000000 || fail "late reader: got $(wc -c < /tmp/out)"
+	wait $writer; sleep 0.2; kill $reader
+	cmp /tmp/big /tmp/out || fail "late reader: data differs"
+	echo "data identical"
 
 	echo "== +++, ATO, ATH"
 	printf 'a+++b' >&3; [ "$(timeout 2 cat <&3)" = "a+++b" ] || fail "false escape"

@@ -42,12 +42,16 @@ struct di5655 {
 	spinlock_t lock;		/* everything below, and xmit_fifo */
 	u32 int_enable;
 	bool active;			/* port is open */
+	bool throttled;			/* the reader cannot keep up */
+	bool rx_stalled;		/* no tty buffer space, retry later */
+	struct delayed_work rx_work;
 	bool dead;			/* device removed: no more I/O */
 	struct di5655_at at;
 };
 
 /* di5655_main.c, call with d->lock held */
 void di5655_set_int(struct di5655 *d, u32 clear, u32 set);
+void di5655_update_rx(struct di5655 *d);
 void di5655_set_hook(struct di5655 *d, bool off_hook);
 u32 di5655_get_line(struct di5655 *d);			/* DI5655_LINE_* */
 void di5655_dial_digit(struct di5655 *d, char digit);

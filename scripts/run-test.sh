@@ -34,7 +34,7 @@ copy_bin() {
 copy_bin "$BUSYBOX" busybox
 # Some distributions ship a cut-down busybox: take missing tools from the host.
 for t in mount insmod rmmod stty timeout head cmp cat cut tail grep dmesg tr \
-	 sed sleep md5sum nc ping poweroff; do
+	 sed sleep md5sum nc pidof ping wc poweroff; do
 	"$BUSYBOX" --list | grep -qx "$t" || copy_bin "$(command -v "$t")" "$t"
 done
 cp "$ko" "$root/di5655.ko"
@@ -97,8 +97,9 @@ exchange exchange-phone --modem 101="$tmp/p101" --phone 200=busy \
 	--phone 201=ignore --phone 202=answer --phone 203=callback
 exchange exchange-ppp --modem 101="$tmp/101" --modem 102="$tmp/102"
 
-tests="loop line peer unplugged phone"
-boot loop -device di5655 & jobs=$!
+tests="real loop line peer unplugged phone"
+boot real -device di5655,mailbox=off & jobs=$!
+boot loop -device di5655 & jobs="$jobs $!"
 boot line -device di5655,chardev=line \
 	-chardev "socket,id=line,path=$tmp/line.sock,server=on,wait=off" & jobs="$jobs $!"
 { python3 "$top/scripts/line-peer.py" "$tmp/line.sock" &&
@@ -110,7 +111,7 @@ if [ $ppp = yes ]; then
 	modem isp "$tmp/102" & jobs="$jobs $!"
 	modem friend "$tmp/101" & jobs="$jobs $!"
 fi
-wait $jobs
+wait $jobs || true	# the logs tell what failed
 
 failed=
 for t in $tests; do

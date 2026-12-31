@@ -51,6 +51,7 @@ struct DI5655State {
     uint16_t dsp_mem[DI5655_DSP_WORDS];
 
     bool exchange;
+    bool mailbox;
     bool off_hook;
     bool carrier;
     bool ring;
@@ -377,7 +378,7 @@ static uint64_t di5655_virt_read(void *opaque, hwaddr addr, unsigned size)
         c = fifo8_pop(&s->rx);
         di5655_pump(s);     /* loopback may have been waiting for room */
         qemu_chr_fe_accept_input(&s->chr);
-        return c;
+        return DI5655_DATA_VALID | c;
     default:
         return 0;
     }
@@ -466,8 +467,10 @@ static void di5655_realize(PCIDevice *pdev, Error **errp)
 
     memory_region_init_io(&s->virt, OBJECT(s), &di5655_virt_ops, s,
                           "di5655-virt", DI5655_VIRT_SIZE);
-    pci_register_bar(pdev, DI5655_BAR_VIRT, PCI_BASE_ADDRESS_SPACE_MEMORY,
-                     &s->virt);
+    if (s->mailbox) {
+        pci_register_bar(pdev, DI5655_BAR_VIRT, PCI_BASE_ADDRESS_SPACE_MEMORY,
+                         &s->virt);
+    }
 
     fifo8_create(&s->rx, DI5655_V_FIFO_SIZE);
     fifo8_create(&s->tx, DI5655_V_FIFO_SIZE);
@@ -495,6 +498,8 @@ static const VMStateDescription di5655_vmstate = {
 static const Property di5655_properties[] = {
     DEFINE_PROP_CHR("chardev", DI5655State, chr),
     DEFINE_PROP_BOOL("exchange", DI5655State, exchange, false),
+    /* off: only what the real card has, so nothing but the DSP window */
+    DEFINE_PROP_BOOL("mailbox", DI5655State, mailbox, true),
 };
 
 static void di5655_class_init(ObjectClass *klass, const void *data)

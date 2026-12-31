@@ -39,6 +39,7 @@
 #define   DI5655_INT_TX		0x02	/* TX FIFO is empty */
 #define   DI5655_INT_LINE	0x04	/* V_LINE changed (latched) */
 #define DI5655_V_DATA		0x0c	/* R: pop RX byte, W: push TX byte */
+#define   DI5655_DATA_VALID	0x100	/* R: clear when the RX FIFO was empty */
 #define DI5655_V_LINE		0x10
 #define   DI5655_LINE_OFF_HOOK	0x01	/* RW */
 #define   DI5655_LINE_CARRIER	0x02	/* RO: connected to the other side */

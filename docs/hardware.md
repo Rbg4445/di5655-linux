@@ -26,6 +26,9 @@ Bilinenlerin kaynağı: `essserial_hw.c`, `essserial_pci.c`
 - `es56tpi.sys` yalnızca `READ/WRITE_PORT_*` import eder, `MmMapIoSpace`
   import etmez: gerçek kart MMIO kullanmıyor görünüyor.
 - Varsayımlar: BAR0 boyutu (16), adresin otomatik artması, PCI sınıfı.
+- `test_real=1` IDMA adresinin 14. bitinin veri belleğini seçtiğini varsayar
+  (ADSP-218x düzeni) ve iki alanı da dener. Program belleği sözcük başına iki
+  erişim istiyorsa ilk satırın tutmaması kartın bozuk olduğunu göstermez.
 - `BAR1` tamamen uydurmadır, yalnızca QEMU cihazında vardır (veri, ahize,
   taşıyıcı ve zil).
 
