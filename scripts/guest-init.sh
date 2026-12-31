@@ -199,9 +199,13 @@ friend)
 
 	echo "== 3 MB to a reader that is 15 s late"	# more than the tty buffers
 	for i in 1 2 3 4 5 6 7 8 9 10; do cat /payload; done > /tmp/big
-	timeout 90 cat /tmp/big >&3 & writer=$!
+	cat /tmp/big >&3 & writer=$!
 	(sleep 15; exec cat) <&3 > /tmp/out & reader=$!
-	wait_for 80 full /tmp/out 3000000 || fail "late reader: got $(wc -c < /tmp/out)"
+	sleep 15; size=0	# slow machines need long, so only a standstill fails
+	until full /tmp/out 3000000; do
+		sleep 5; last=$size; size=$(wc -c < /tmp/out)
+		[ $size -gt $last ] || fail "late reader: stuck at $size"
+	done
 	wait $writer; sleep 0.2; kill $reader
 	cmp /tmp/big /tmp/out || fail "late reader: data differs"
 	echo "data identical"
