@@ -62,6 +62,7 @@ wait_for() {
 		n=$((n-1)); [ $n -gt 0 ] || return 1; sleep 0.2; done
 }
 
+uptime_s() { cut -d. -f1 /proc/uptime; }
 killall_nc() { kill $(pidof nc sleep) 2>/dev/null; }
 full() { [ "$(wc -c < "$1")" -ge ${2:-300000} ]; }
 # Send /payload and receive the same size, both at once. nc may stop sending
@@ -69,11 +70,11 @@ full() { [ "$(wc -c < "$1")" -ge ${2:-300000} ]; }
 # for the data, tell the other side, and only then end the connection.
 exchange_files() {	# NC_ARGS...
 	: > /tmp/received
-	t0=$(cut -d. -f1 /proc/uptime)
+	t0=$(uptime_s)
 	{ cat /payload; sleep 80; } | nc "$@" > /tmp/received 2>/dev/null &
 	wait_for 60 full /tmp/received || fail "received only $(wc -c < /tmp/received)"
 	cmp /payload /tmp/received || fail "received data differs"
-	t=$(($(cut -d. -f1 /proc/uptime) - t0))
+	t=$(($(uptime_s) - t0))
 	echo "300 kB received intact, about $t s with 300 kB going out"
 }
 
@@ -115,9 +116,9 @@ phone)
 	at ATD200 BUSY
 	at ATD999 "NO CARRIER"
 	at ATS7=3 OK
-	t=$(cut -d. -f1 /proc/uptime)
+	t=$(uptime_s)
 	at ATD201 "NO CARRIER"
-	t=$(($(cut -d. -f1 /proc/uptime) - t))
+	t=$(($(uptime_s) - t))
 	[ $t -ge 2 ] && [ $t -le 5 ] || fail "S7=3 took $t s"
 	echo "gave up after about $t s"
 	at ATS7=20 OK
@@ -201,12 +202,17 @@ friend)
 	for i in 1 2 3 4 5 6 7 8 9 10; do cat /payload; done > /tmp/big
 	cat /tmp/big >&3 & writer=$!
 	(sleep 15; exec cat) <&3 > /tmp/out & reader=$!
-	sleep 15; size=0	# slow machines need long, so only a standstill fails
+	# Slow machines need long, so only a standstill fails. Go by the clock: the
+	# shell's own sleep may return early, for example when a child exits.
+	size=0; t0=$(uptime_s); moved=$t0
 	until full /tmp/out 3000000; do
-		sleep 5; last=$size; size=$(wc -c < /tmp/out)
-		[ $size -gt $last ] || fail "late reader: stuck at $size"
+		sleep 1; last=$size; size=$(wc -c < /tmp/out); now=$(uptime_s)
+		[ $size = $last ] || moved=$now
+		[ $((now - moved)) -lt 30 ] || fail "late reader: stuck at $size"
 	done
-	wait $writer; sleep 0.2; kill $reader
+	echo "took $(($(uptime_s) - t0)) s"
+	wait $writer || fail "late reader: write"
+	sleep 0.2; kill $reader
 	cmp /tmp/big /tmp/out || fail "late reader: data differs"
 	echo "data identical"
 
