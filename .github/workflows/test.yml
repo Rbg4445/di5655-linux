@@ -16,7 +16,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential \
-            busybox-static cpio zstd ppp kmod iputils-ping ninja-build \
+            dkms busybox-static cpio zstd ppp kmod iputils-ping ninja-build \
             pkg-config python3-venv libglib2.0-dev flex bison
           sudo chmod 666 /dev/kvm || echo "no KVM, falling back to emulation"
 
@@ -27,24 +27,66 @@ jobs:
           tar xf /tmp/qemu.tar.xz -C /tmp
           scripts/build-qemu.sh /tmp/qemu-11.2.0
 
-      - name: Test on the Ubuntu 24.04 kernels (GA and HWE)
+      - name: Install the Ubuntu 24.04 kernels (GA and HWE)
         run: |
-          failed=
           for meta in linux-image-generic linux-image-generic-hwe-24.04; do
             v=$(apt-cache depends $meta |
                 sed -n 's/.*Depends: linux-image-\([0-9].*-generic\)$/\1/p' | head -1)
-            echo "::group::$meta: $v"
             sudo apt-get install -y --no-install-recommends \
               linux-image-$v linux-modules-$v linux-headers-$v
             sudo apt-get install -y --no-install-recommends \
               linux-modules-extra-$v || echo "no extra modules package"
             sudo depmod $v
+            echo $v >> /tmp/kernels
+          done
+          # the driver must build without warnings from the plain Makefile too
+          for v in $(cat /tmp/kernels); do
             make -C driver clean KDIR=/lib/modules/$v/build
             make -C driver KDIR=/lib/modules/$v/build W=1
+          done
+          make -C driver clean KDIR=/lib/modules/$v/build
+
+      - name: Build and install the package
+        run: |
+          mkdir /tmp/deb
+          scripts/build-deb.sh /tmp/deb
+          dpkg-deb --info /tmp/deb/*.deb
+          dpkg-deb --contents /tmp/deb/*.deb
+          sudo apt-get install -y --no-install-recommends /tmp/deb/*.deb
+          dkms status di5655
+
+      - name: Test the packaged driver on both kernels
+        run: |
+          ver=$(dpkg-query -W -f '${Version}' di5655-dkms)
+          failed=
+          for v in $(cat /tmp/kernels); do
+            echo "::group::$v"
+            sudo dkms install di5655/$ver -k $v
+            ko=$(modinfo -k $v -n di5655)
+            echo "installed: $ko"
+            case $ko in
+            *.zst) zstd -qdf "$ko" -o /tmp/di5655.ko;;
+            *)     cp "$ko" /tmp/di5655.ko;;
+            esac
             # root: pppd and vmlinuz are not readable by everyone
             sudo env NEED_PPP=1 KERNEL=/boot/vmlinuz-$v \
               QEMU=/tmp/qemu-11.2.0/build/qemu-system-x86_64 \
-              scripts/run-test.sh || failed="$failed $v"
+              scripts/run-test.sh /tmp/di5655.ko || failed="$failed $v"
             echo "::endgroup::"
           done
           [ -z "$failed" ] || { echo "failed on:$failed"; exit 1; }
+
+      - name: Reinstall and remove the package
+        run: |
+          sudo apt-get install -y --reinstall /tmp/deb/*.deb
+          sudo apt-get remove -y di5655-dkms
+          [ -z "$(dkms status di5655)" ]
+          left=$(find /lib/modules /usr/src /var/lib/dkms -name '*di5655*')
+          [ -z "$left" ] || { echo "left behind: $left"; exit 1; }
+          echo "removed cleanly"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb
+          path: /tmp/deb/*.deb
+          if-no-files-found: error

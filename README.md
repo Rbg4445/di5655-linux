@@ -44,7 +44,8 @@ için bu değerler gerçek bir modemin hızını göstermez.
   dışında CHAP parolası kullanın.
 - `exchange.py` kimlik doğrulamaz; soketlerini paylaşılan bir makinede `/tmp`
   altına koymayın.
-- Modül imzasızdır; Secure Boot açıksa imzalayın.
+- Kaynaktan derlenen modül imzasızdır. Secure Boot açıksa imzalanması ve
+  anahtarın (MOK) sisteme tanıtılması gerekir.
 
 ## AT komutları
 
@@ -61,7 +62,18 @@ için bu değerler gerçek bir modemin hızını göstermez.
 
 Port kapanınca veya DTR düşünce arama biter.
 
-## Ubuntu
+## Ubuntu'ya kurulum
+
+Paketi [sürümler sayfasından](https://github.com/Rbg4445/di5655-linux/releases/latest)
+indirip kurun (Ubuntu 24.04, çekirdek 6.6 veya üstü):
+
+    sudo apt install linux-headers-$(uname -r) ./di5655-dkms_0.1.1_all.deb
+
+DKMS modülü çekirdeğe göre derler ve çekirdek güncellenince yeniden derler.
+Sürücü yalnızca QEMU sanal kartıyla çalıştığı için paket sanal makinenin
+**içine** kurulmalıdır. Kaldırmak için: `sudo apt remove di5655-dkms`
+
+## Kaynaktan derleme ve test
 
     sudo apt install build-essential linux-headers-$(uname -r) busybox-static \
         cpio git ninja-build pkg-config python3-venv libglib2.0-dev flex bison
