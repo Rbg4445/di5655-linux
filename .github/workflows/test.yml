@@ -1,0 +1,50 @@
+name: test
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+
+jobs:
+  ubuntu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      QEMU_SHA256: baae6eac4a6dbeffaff194e23f0fe7f72514480071bb2d0f0e9b70c3b4aaded5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential \
+            busybox-static cpio zstd ppp kmod iputils-ping ninja-build \
+            pkg-config python3-venv libglib2.0-dev flex bison
+          sudo chmod 666 /dev/kvm || echo "no KVM, falling back to emulation"
+
+      - name: Build QEMU with the virtual card
+        run: |
+          curl -sSfLo /tmp/qemu.tar.xz https://download.qemu.org/qemu-11.2.0.tar.xz
+          echo "$QEMU_SHA256  /tmp/qemu.tar.xz" | sha256sum -c
+          tar xf /tmp/qemu.tar.xz -C /tmp
+          scripts/build-qemu.sh /tmp/qemu-11.2.0
+
+      - name: Test on the Ubuntu 24.04 kernels (GA and HWE)
+        run: |
+          failed=
+          for meta in linux-image-generic linux-image-generic-hwe-24.04; do
+            v=$(apt-cache depends $meta |
+                sed -n 's/.*Depends: linux-image-\([0-9].*-generic\)$/\1/p' | head -1)
+            echo "::group::$meta: $v"
+            sudo apt-get install -y --no-install-recommends \
+              linux-image-$v linux-modules-$v linux-headers-$v
+            sudo apt-get install -y --no-install-recommends \
+              linux-modules-extra-$v || echo "no extra modules package"
+            sudo depmod $v
+            make -C driver clean KDIR=/lib/modules/$v/build
+            make -C driver KDIR=/lib/modules/$v/build W=1
+            # root: pppd and vmlinuz are not readable by everyone
+            sudo env NEED_PPP=1 KERNEL=/boot/vmlinuz-$v \
+              QEMU=/tmp/qemu-11.2.0/build/qemu-system-x86_64 \
+              scripts/run-test.sh || failed="$failed $v"
+            echo "::endgroup::"
+          done
+          [ -z "$failed" ] || { echo "failed on:$failed"; exit 1; }
